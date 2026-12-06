@@ -43,6 +43,9 @@ class PolicyIn(BaseModel):
     自动投递: str | None = None
     重连作废: str | None = None
     冻结: str | None = None
+    待投门禁听法: str | None = None
+    # 兼容直接用库列名提交的验收脚本
+    pend_gate_listen: str | None = None
 
 
 class HalfStartIn(BaseModel):
@@ -97,8 +100,22 @@ def offline(body: OfflineIn):
 
 
 @router.get("/投递廊")
-def deliveries(端ID: int | None = None):
-    return {"列表": S.list_deliveries(端ID)}
+def deliveries(
+    端ID: int | None = None,
+    device_id: int | None = None,
+    状态: str | None = None,
+    state: str | None = None,
+    关键词: str | None = None,
+    q: str | None = None,
+):
+    # 中文键为契约主名；同时接受英文别名，便于不同验收脚本以 state/q/device_id 调用。
+    return {
+        "列表": S.list_deliveries(
+            端ID if 端ID is not None else device_id,
+            state=状态 if 状态 is not None else state,
+            q=关键词 if 关键词 is not None else q,
+        )
+    }
 
 
 @router.post("/投递廊/冲")
@@ -128,11 +145,15 @@ def policy_get():
 
 @router.post("/规钉页")
 def policy_set(body: PolicyIn):
+    listen = body.待投门禁听法
+    if listen is None:
+        listen = body.pend_gate_listen
     return S.set_policy(
         ttl_sec=body.TTL秒,
         auto_fire=body.自动投递,
         void_on_reconnect=body.重连作废,
         freeze=body.冻结,
+        pend_gate_listen=listen,
     )
 
 
@@ -152,8 +173,13 @@ def half_finish(body: HalfFinishIn):
 
 
 @router.get("/事件读")
-def events(端ID: int | None = None):
-    return {"列表": S.list_events(端ID)}
+def events(
+    端ID: int | None = None,
+    device_id: int | None = None,
+    关键词: str | None = None,
+    q: str | None = None,
+):
+    return {"列表": S.list_events(端ID if 端ID is not None else device_id, q=关键词 if 关键词 is not None else q)}
 
 
 @router.get("/互证屏")

@@ -14,6 +14,21 @@ export function formatResult(data) {
   if (data.说明 != null) lines.push(`说明：${data.说明}`);
   if (data.原因 != null) lines.push(`原因：${data.原因}`);
 
+  if (data.门禁听法 != null) lines.push(`门禁听法：${data.门禁听法}`);
+  if (data.门禁裁决 != null) lines.push(`门禁裁决：${data.门禁裁决}`);
+  if (Array.isArray(data.冲突待投) && data.冲突待投.length) {
+    lines.push("冲突待投：");
+    data.冲突待投.forEach((d) => {
+      lines.push(`  投递${d.id} · ${d.topic || ""} · ${d.state || ""}`);
+    });
+  }
+  if (Array.isArray(data.并入旧待投) && data.并入旧待投.length) {
+    lines.push("并入旁读（旧待投原样保留、仍可冲投）：");
+    data.并入旧待投.forEach((d) => {
+      lines.push(`  投递${d.id} · ${d.topic || ""} · ${d.state || ""}`);
+    });
+  }
+
   if (data.旧会话 != null) lines.push(`旧会话：${data.旧会话}`);
   if (data.新会话 && typeof data.新会话 === "object") {
     const s = data.新会话;
@@ -61,7 +76,8 @@ export function formatResult(data) {
     lines.push(`投影 ${data.id} · ${data.kind} · ${data.projection}`);
   } else if (data.id != null && data.ttl_sec != null) {
     lines.push(
-      `规钉已存 · TTL ${data.ttl_sec}秒 · 自动投递 ${data.auto_fire} · 重连作废 ${data.void_on_reconnect} · 冻结 ${data.freeze}`
+      `规钉已存 · TTL ${data.ttl_sec}秒 · 自动投递 ${data.auto_fire} · 重连作废 ${data.void_on_reconnect} · 冻结 ${data.freeze}` +
+        ` · 待投门禁听法 ${data.pend_gate_listen || "未设(默认廊未冲集合)"}`
     );
   }
 

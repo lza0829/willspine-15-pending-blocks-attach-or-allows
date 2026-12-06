@@ -199,6 +199,27 @@ th { color: var(--muted); font-weight: 600; }
   font-size: 14px;
   white-space: pre-wrap;
 }
+.gate-note {
+  margin: 4px 0 14px;
+  padding: 10px 14px;
+  background: rgba(61, 90, 128, 0.08);
+  border: 1px solid rgba(61, 90, 128, 0.25);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink);
+}
+.gate-note-detail { color: var(--muted); margin-top: 2px; }
+.gate-note-warn {
+  margin-top: 6px;
+  padding: 6px 10px;
+  background: rgba(154, 78, 42, 0.1);
+  border-left: 3px solid rgb(154, 78, 42);
+  border-radius: 4px;
+  color: rgb(120, 58, 30);
+}
+.kpi .n.gate-listen-n { font-size: 15px; line-height: 1.5; font-family: var(--font-ui); color: var(--cool); }
+.evt-detail { white-space: normal; word-break: break-all; min-width: 280px; }
 @media (max-width: 900px) {
   .shell { grid-template-columns: 1fr; }
   .rail { height: auto; position: relative; }

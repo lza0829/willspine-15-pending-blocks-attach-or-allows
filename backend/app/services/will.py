@@ -2,6 +2,111 @@ from __future__ import annotations
 from app.db import db
 from app.services.common import now, row, rows
 
+# 待投门禁听法（规钉页 policy.pend_gate_listen 的两档权威读数）
+LISTEN_CORRIDOR = "廊未冲集合"  # 听投递廊未冲集合：会话名下仍有「待投」投递 -> 挡新附着
+LISTEN_PIN = "遗言当前钉"      # 听遗言格当前钉：当前钉遗言已进待投/半投未结 -> 挡；否则放行并并入旁读
+LISTEN_CHOICES = ("", LISTEN_CORRIDOR, LISTEN_PIN)
+LISTEN_DEFAULT = LISTEN_CORRIDOR
+
+# 「未冲」口径：尚未成功收口的投递都算未冲——state='待投' 是排队未冲，
+# state='半投' 是冲投进行到一半（inflight 进行中）的旧义务；
+# 半投窗口内新附着同样不得绕过/写脏这条旧义务。互证屏「在途」也是同一口径。
+UNFLUSHED_STATES = ("待投", "半投")
+
+
+def effective_pend_listen(pol: dict) -> str:
+    """规钉实际生效的待投门禁听法；空值/历史非法值统一回落「廊未冲集合」档。"""
+    v = (pol.get("pend_gate_listen") or "").strip()
+    return v if v in (LISTEN_CORRIDOR, LISTEN_PIN) else LISTEN_DEFAULT
+
+
+def policy_view(pol: dict) -> dict:
+    """给规钉页/接口的投影：保留库列原值，另附中文键与有效听法，供多页对读。"""
+    out = dict(pol)
+    out["待投门禁听法"] = out.get("pend_gate_listen") or ""
+    out["有效待投门禁听法"] = effective_pend_listen(pol)
+    return out
+
+
+def session_unflushed(conn, session_id: int) -> list[dict]:
+    """投递廊里该会话名下仍未冲完（待投/半投）的集合——「廊未冲集合」档的权威读数。"""
+    marks = ",".join("?" for _ in UNFLUSHED_STATES)
+    return rows(
+        conn.execute(
+            f"SELECT * FROM deliveries WHERE session_id=? AND state IN ({marks}) ORDER BY id",
+            (session_id, *UNFLUSHED_STATES),
+        ).fetchall()
+    )
+
+
+def _delivery_label(d: dict) -> str:
+    return f"投递{d['id']}《{d['topic']}》[{d['state']}]"
+
+
+def evaluate_pend_gate(conn, sess: dict, listen: str) -> dict:
+    """按选定听法裁决同一会话的新附着。
+
+    两档各自只听自己的权威读数，结论必须跟听法自洽；任何一档都不删改旧待投。
+    返回 {裁决: 放|拒, 冲突待投: [...], 并入待投: [...], 说明, 事件明细}。
+    """
+    sid = sess["id"]
+    pending = session_unflushed(conn, sid)
+
+    if listen == LISTEN_CORRIDOR:
+        # 档一：门禁听投递廊未冲集合。集合非空（含半投在途）即挡，旧投递一条都不能被新附着写脏。
+        if pending:
+            labels = "、".join(_delivery_label(d) for d in pending)
+            ids = ",".join(str(d["id"]) for d in pending)
+            half_n = sum(1 for d in pending if d["state"] == "半投")
+            state_note = f"，其中半投在途 {half_n} 条" if half_n else ""
+            return {
+                "裁决": "拒",
+                "冲突待投": pending,
+                "并入待投": [],
+                "说明": (
+                    f"听法「{LISTEN_CORRIDOR}」：会话{sid}的投递廊未冲集合仍有 {len(pending)} 条未结投递"
+                    f"（{labels}{state_note}）。请先冲投/收口或作废这些旧投递，再提交新附着。"
+                ),
+                "事件明细": f"听法={LISTEN_CORRIDOR};会话{sid};裁决=拒;未冲集合=[{ids}]",
+            }
+        return {"裁决": "放", "冲突待投": [], "并入待投": [], "说明": ""}
+
+    # 档二：门禁听遗言格当前钉。只认会话当前钉（attached_will_id）那条遗言在遗言格的状态。
+    pin_id = sess.get("attached_will_id")
+    pin_will = row(
+        conn.execute("SELECT * FROM wills WHERE id=?", (pin_id,)).fetchone()
+    ) if pin_id else {}
+    pin_fired = bool(pin_will and pin_will.get("state") in ("待投", "半投"))
+    if pin_fired:
+        # 当前钉的遗言已经进投递链且未收口，钉仍被旧义务占着 -> 这一档也挡。
+        pin_deliveries = rows(
+            conn.execute(
+                "SELECT * FROM deliveries WHERE will_id=? AND state IN ('待投','半投') ORDER BY id",
+                (pin_id,),
+            ).fetchall()
+        )
+        labels = "、".join(_delivery_label(d) for d in pin_deliveries) or f"遗言{pin_id}"
+        ids = ",".join(str(d["id"]) for d in pin_deliveries)
+        return {
+            "裁决": "拒",
+            "冲突待投": pin_deliveries,
+            "并入待投": [],
+            "说明": (
+                f"听法「{LISTEN_PIN}」：会话{sid}遗言格当前钉为遗言{pin_id}"
+                f"（状态{pin_will.get('state')}），其投递义务未结（{labels}），不能换钉新附着。"
+            ),
+            "事件明细": f"听法={LISTEN_PIN};会话{sid};裁决=拒;当前钉遗言={pin_id};未结投递=[{ids}]",
+        }
+
+    # 当前钉仍是「已附着」等活钉态（含 seed 旁路：廊里挂着 d-pend，但遗言格钉态未推进），
+    # 钉档据此放行新附着；廊里旧待投原样保留、可继续冲投，并落「并入旁读」事件把关系说通。
+    return {
+        "裁决": "放",
+        "冲突待投": [],
+        "并入待投": pending,
+        "说明": "",
+    }
+
 
 def overview(device_id: int = 1) -> dict:
     with db() as conn:
@@ -84,6 +189,23 @@ def attach_will(session_id: int, topic: str, payload: str, qos: int = 1, retain:
             return {"结果": "无会话", "说明": f"会话{session_id}不存在"}
         if sess["state"] != "在线":
             return {"结果": "拒附", "说明": "仅在线会话可附着遗言"}
+
+        # 待投门禁：裁决听法由规钉页 pend_gate_listen 决定，两档结论整体随拨法翻面。
+        listen = effective_pend_listen(pol)
+        gate = evaluate_pend_gate(conn, sess, listen)
+        if gate["裁决"] == "拒":
+            # 失败路径：不插新遗言、不换钉、不碰任何投递，旧待投保持待投可核。
+            conn.execute(
+                "INSERT INTO events(device_id, kind, detail, at) VALUES (?,?,?,?)",
+                (sess["device_id"], "门禁拒附", gate["事件明细"], now()),
+            )
+            return {
+                "结果": "门禁拒附",
+                "说明": gate["说明"],
+                "门禁听法": listen,
+                "冲突待投": gate["冲突待投"],
+            }
+
         cur = conn.execute(
             "INSERT INTO wills(device_id, session_id, topic, payload, qos, retain, state, at) VALUES (?,?,?,?,?,?,?,?)",
             (sess["device_id"], session_id, topic, payload, qos, retain, "已附着", now()),
@@ -94,7 +216,27 @@ def attach_will(session_id: int, topic: str, payload: str, qos: int = 1, retain:
             "INSERT INTO events(device_id, kind, detail, at) VALUES (?,?,?,?)",
             (sess["device_id"], "附着", f"会话{session_id}->遗言{wid}:{topic}", now()),
         )
-        return row(conn.execute("SELECT * FROM wills WHERE id=?", (wid,)).fetchone())
+        out = row(conn.execute("SELECT * FROM wills WHERE id=?", (wid,)).fetchone())
+        out["门禁听法"] = listen
+
+        merged = gate.get("并入待投") or []
+        if merged:
+            # 钉档放行但旧待投不蒸发：逐条保留在投递廊，并落「门禁并入/并入旁读」事件串起关系。
+            out["门禁裁决"] = "放行并入"
+            out["并入旧待投"] = merged
+            link = "；".join(f"旧待投投递{d['id']}《{d['topic']}》仍{d['state']}" for d in merged)
+            conn.execute(
+                "INSERT INTO events(device_id, kind, detail, at) VALUES (?,?,?,?)",
+                (
+                    sess["device_id"],
+                    "门禁并入",
+                    f"并入旁读;听法={listen};会话{session_id};新钉遗言{wid}《{topic}》;{link}",
+                    now(),
+                ),
+            )
+        else:
+            out["门禁裁决"] = "放行"
+        return out
 
 
 def mark_offline(session_id: int, abnormal: bool = True) -> dict:
@@ -150,16 +292,25 @@ def mark_offline(session_id: int, abnormal: bool = True) -> dict:
         return {"结果": "已离线", "会话": sess2, "投递": delivery, "原因": reason}
 
 
-def list_deliveries(device_id: int | None = None) -> list[dict]:
+def list_deliveries(device_id: int | None = None, state: str | None = None, q: str | None = None) -> list[dict]:
+    where: list[str] = []
+    args: list = []
+    if device_id is not None:
+        where.append("device_id=?")
+        args.append(device_id)
+    if state:
+        where.append("state=?")
+        args.append(state.strip())
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        where.append("(topic LIKE ? OR payload LIKE ? OR reason LIKE ? OR CAST(id AS TEXT) LIKE ?)")
+        args.extend([kw, kw, kw, kw])
+    sql = "SELECT * FROM deliveries"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT 80"
     with db() as conn:
-        if device_id is None:
-            return rows(conn.execute("SELECT * FROM deliveries ORDER BY id DESC LIMIT 80").fetchall())
-        return rows(
-            conn.execute(
-                "SELECT * FROM deliveries WHERE device_id=? ORDER BY id DESC LIMIT 80",
-                (device_id,),
-            ).fetchall()
-        )
+        return rows(conn.execute(sql, tuple(args)).fetchall())
 
 
 def flush_delivery(delivery_id: int) -> dict:
@@ -294,12 +445,21 @@ def reconnect(session_id: int, new_client_id: str | None = None) -> dict:
 
 def get_policy() -> dict:
     with db() as conn:
-        return row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
+        return policy_view(row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone()))
 
 
 def set_policy(**kwargs) -> dict:
     allowed = {"ttl_sec", "auto_fire", "void_on_reconnect", "freeze", "half_occupy_listen", "reflush_id_listen", "void_scope_listen", "topic_replay_listen", "pend_gate_listen"}
     fields = {k: v for k, v in kwargs.items() if k in allowed and v is not None}
+    if "pend_gate_listen" in fields:
+        listen = str(fields["pend_gate_listen"]).strip()
+        if listen not in LISTEN_CHOICES:
+            return {
+                "结果": "规钉拒存",
+                "说明": f"待投门禁听法取值非法：{listen!r}；只允许「{LISTEN_CORRIDOR}」「{LISTEN_PIN}」或留空。",
+                "规钉": get_policy(),
+            }
+        fields["pend_gate_listen"] = listen
     if not fields:
         return get_policy()
     sets = ", ".join(f"{k}=?" for k in fields)
@@ -309,7 +469,7 @@ def set_policy(**kwargs) -> dict:
             "INSERT INTO events(device_id, kind, detail, at) VALUES (1, '规钉', ?, ?)",
             (str(fields), now()),
         )
-        return row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
+        return policy_view(row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone()))
 
 
 def list_inflight(device_id: int | None = None) -> list[dict]:
@@ -338,7 +498,10 @@ def half_start(session_id: int, kind: str = "投递") -> dict:
         sess = row(conn.execute("SELECT * FROM sessions WHERE id=?", (session_id,)).fetchone())
         if not sess:
             return {"结果": "无会话"}
-        snap = f"ttl={pol['ttl_sec']};auto={pol['auto_fire']};void={pol['void_on_reconnect']}"
+        snap = (
+            f"ttl={pol['ttl_sec']};auto={pol['auto_fire']};void={pol['void_on_reconnect']}"
+            f";pend_listen={effective_pend_listen(pol)}"
+        )
         pending = row(
             conn.execute(
                 "SELECT * FROM deliveries WHERE session_id=? AND state='待投' ORDER BY id LIMIT 1",
@@ -393,16 +556,22 @@ def half_finish(inflight_id: int, success: bool = True) -> dict:
         }
 
 
-def list_events(device_id: int | None = None) -> list[dict]:
+def list_events(device_id: int | None = None, q: str | None = None) -> list[dict]:
+    where: list[str] = []
+    args: list = []
+    if device_id is not None:
+        where.append("device_id=?")
+        args.append(device_id)
+    if q and q.strip():
+        kw = f"%{q.strip()}%"
+        where.append("(kind LIKE ? OR detail LIKE ?)")
+        args.extend([kw, kw])
+    sql = "SELECT * FROM events"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT 100"
     with db() as conn:
-        if device_id is None:
-            return rows(conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT 100").fetchall())
-        return rows(
-            conn.execute(
-                "SELECT * FROM events WHERE device_id=? ORDER BY id DESC LIMIT 100",
-                (device_id,),
-            ).fetchall()
-        )
+        return rows(conn.execute(sql, tuple(args)).fetchall())
 
 
 def get_verify(device_id: int = 1) -> dict:

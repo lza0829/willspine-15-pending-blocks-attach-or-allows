@@ -23,7 +23,7 @@ def seed_if_empty() -> None:
             ],
         )
         conn.execute(
-            "INSERT INTO policy(id, ttl_sec, auto_fire, void_on_reconnect, freeze) VALUES (1, 300, '是', '否', '否')"
+            "INSERT INTO policy(id, ttl_sec, auto_fire, void_on_reconnect, freeze, pend_gate_listen) VALUES (1, 300, '是', '否', '否', '廊未冲集合')"
         )
         conn.execute(
             "INSERT INTO sessions(id, device_id, client_id, state, attached_will_id, opened_at) VALUES (1, 1, 'cli-jia-01', '在线', NULL, ?)",
@@ -54,6 +54,9 @@ def ensure_mines_15() -> None:
     from app.db import db
     from app.services.common import now
     with db() as conn:
+        # 幂等：冷启动/重复导入不得重复种 d-pend；已有 pend-mine 旁路态即视为夹具在位。
+        if conn.execute("SELECT 1 FROM deliveries WHERE reason='pend-mine' LIMIT 1").fetchone():
+            return
 
         # 会话已有待投，但附着接口不看廊集合
         now_s = now()

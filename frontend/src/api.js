@@ -18,7 +18,14 @@ export const api = {
   wills: (id) => req(id == null ? "/遗言格" : "/遗言格?端ID=" + id),
   attach: (body) => req("/附着条", { method: "POST", body: JSON.stringify(body) }),
   offline: (body) => req("/离线槌", { method: "POST", body: JSON.stringify(body) }),
-  deliveries: (id) => req(id == null ? "/投递廊" : "/投递廊?端ID=" + id),
+  deliveries: (id, params = {}) => {
+    const q = new URLSearchParams();
+    if (id != null) q.set("端ID", id);
+    if (params.state) q.set("状态", params.state);
+    if (params.q) q.set("关键词", params.q);
+    const qs = q.toString();
+    return req("/投递廊" + (qs ? "?" + qs : ""));
+  },
   flush: (body) => req("/投递廊/冲", { method: "POST", body: JSON.stringify(body) }),
   voidD: (body) => req("/投递廊/废", { method: "POST", body: JSON.stringify(body) }),
   receipts: (id) => req(id == null ? "/收条栏" : "/收条栏?端ID=" + id),
@@ -28,7 +35,13 @@ export const api = {
   half: (id) => req(id == null ? "/半投途" : "/半投途?端ID=" + id),
   halfStart: (body) => req("/半投途/起", { method: "POST", body: JSON.stringify(body) }),
   halfFinish: (body) => req("/半投途/收", { method: "POST", body: JSON.stringify(body) }),
-  events: (id) => req(id == null ? "/事件读" : "/事件读?端ID=" + id),
+  events: (id, q) => {
+    const params = new URLSearchParams();
+    if (id != null) params.set("端ID", id);
+    if (q) params.set("关键词", q);
+    const qs = params.toString();
+    return req("/事件读" + (qs ? "?" + qs : ""));
+  },
   verify: (id = 1) => req("/互证屏?端ID=" + id),
   setVerify: (body) => req("/互证屏", { method: "POST", body: JSON.stringify(body) }),
 };

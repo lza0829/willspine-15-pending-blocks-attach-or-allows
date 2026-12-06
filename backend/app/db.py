@@ -110,3 +110,14 @@ def init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # 旧库补列：五个「听法」列随埋雷层引入，CREATE TABLE IF NOT EXISTS 不会改写已存在的 policy 表。
+    policy_cols = {r["name"] for r in conn.execute("PRAGMA table_info(policy)").fetchall()}
+    for col, ddl in (
+        ("half_occupy_listen", "TEXT NOT NULL DEFAULT ''"),
+        ("reflush_id_listen", "TEXT NOT NULL DEFAULT ''"),
+        ("void_scope_listen", "TEXT NOT NULL DEFAULT ''"),
+        ("topic_replay_listen", "TEXT NOT NULL DEFAULT ''"),
+        ("pend_gate_listen", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in policy_cols:
+            conn.execute(f"ALTER TABLE policy ADD COLUMN {col} {ddl}")
